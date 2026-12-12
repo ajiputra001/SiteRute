@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.location.Criteria
+import android.location.Location
 import android.location.LocationManager
 import android.os.Build
 import android.os.Handler
@@ -88,11 +89,29 @@ class MockLocationService : Service() {
 
         @Volatile var isRunning: Boolean = false
             private set
-        @Volatile var lat: Double = 0.0
-        @Volatile var lng: Double = 0.0
+
+        /**
+         * The target is stored as one immutable pair, never as two independent
+         * `@Volatile` doubles. A tick must never be able to read the new latitude with
+         * the old longitude: at 2–4 fixes per second that race occasionally produced a
+         * fix hundreds of metres (or, across cities, tens of kilometres) from the point
+         * the operator picked — the exact "loncat-loncat" symptom.
+         */
+        data class Target(val lat: Double, val lng: Double)
+
+        @Volatile var target: Target = Target(0.0, 0.0)
+            private set
+
+        val lat: Double get() = target.lat
+        val lng: Double get() = target.lng
+
+        fun setTarget(la: Double, ln: Double) {
+            target = Target(la, ln)
+        }
+
         @Volatile var speed: Double = 0.0
         @Volatile var bearing: Double = 0.0
-        @Volatile var intervalMs: Long = 500L
+        @Volatile var intervalMs: Long = 250L
         @Volatile var jitterMeters: Double = 0.0
         @Volatile var loopRoute: Boolean = false
         @Volatile var lastError: String? = null
@@ -138,8 +157,19 @@ class MockLocationService : Service() {
         /** Persists the target without needing a live service instance. */
         fun persistTarget(la: Double, ln: Double) {
             val ctx = appContext ?: return
+            writeTarget(ctx, la, ln)
+        }
+
+        /**
+         * Stores the coordinate losslessly. The old `putFloat` round-trip moved the
+         * resumed point by up to ~1 m at Indonesian longitudes, which is enough to
+         * matter after a process kill. Keep the float keys for one-version migration.
+         */
+        private fun writeTarget(context: Context, la: Double, ln: Double) {
             try {
-                ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                    .putLong("latBits", la.toRawBits())
+                    .putLong("lngBits", ln.toRawBits())
                     .putFloat("lat", la.toFloat())
                     .putFloat("lng", ln.toFloat())
                     .putBoolean("hasTarget", true)
@@ -190,7 +220,7 @@ class MockLocationService : Service() {
                 action = ACTION_WAKE
             }
             try {
-                if (isRunning) context.startService(intent) else null
+                if (isRunning) context.startService(intent)
             } catch (_: Throwable) {
             }
         }
@@ -226,6 +256,10 @@ class MockLocationService : Service() {
             // --- 3. fix cadence: GMS does not emit on a perfect metronome. A uniform
             // interval is one of the cheapest fingerprints a client can compute, so the
             // next tick is drawn from the same spread a real provider produces.
+            // Drop any duplicate already queued (a target update posts one to apply
+            // immediately); without this, two tick loops can survive and double the
+            // fix rate for the rest of the session.
+            handler.removeCallbacks(this)
             handler.postDelayed(this, nextInterval())
         }
     }
@@ -244,26 +278,18 @@ class MockLocationService : Service() {
     }
 
     /**
-     * Interval for the next fix, in ms. Base rate comes from [intervalMs] (default
-     * 500 ms = 2 Hz), then ±18 % jitter plus a rare 1-in-25 longer gap modelling the
-     * frame a chip drops when it re-acquires. The mean is preserved, so the stream
-     * still lands the same number of fixes per minute.
-     */
-    /**
      * Interval for the next fix, in ms.
      *
-     * The base rate comes from [intervalMs] (default 500 ms = 2 Hz), then ±12 % jitter
-     * plus a rare 1-in-40 longer gap modelling the frame a chip drops when it
-     * re-acquires. Both bounds are deliberately tighter than a metronome-shaped stream
-     * would need: a client that has already been burned by a stale fix tightens its
-     * own timeout, and any gap above ~1.5 s is enough for it to fall back to the real
-     * provider. The mean is preserved, so nothing is lost in fixes-per-minute.
+     * The base rate comes from [intervalMs] (default 250 ms = 4 Hz), then ±8 % jitter.
+     * The old version injected a rare 1-in-40 gap of up to 1.5 s; fused-location
+     * clients treat a gap that long as "provider lost" and fall back to the real
+     * sensor, which is the second half of the jump-between-locations symptom. Keep
+     * every gap comfortably below one second. The cadence is still not a metronome.
      */
     private fun nextInterval(): Long {
         val base = intervalMs.coerceIn(150L, 1_000L)
-        val jitter = 1.0 + (random.nextDouble() * 0.24 - 0.12)
-        val dropped = if (random.nextInt(40) == 0) 1.0 + random.nextDouble() * 0.25 else 1.0
-        return (base * jitter * dropped).toLong().coerceIn(120L, 1_500L)
+        val jitter = 1.0 + (random.nextDouble() * 0.16 - 0.08)
+        return (base * jitter).toLong().coerceIn(120L, 800L)
     }
 
     override fun onCreate() {
@@ -282,7 +308,8 @@ class MockLocationService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
+        val action = intent?.action
+        if (action == ACTION_STOP) {
             WatchdogReceiver.disarm(this)
             stopSelf()
             return START_NOT_STICKY
@@ -291,27 +318,24 @@ class MockLocationService : Service() {
         // A wake from WatchdogReceiver: the service is already running and only needs
         // the cadence restarted. Handling it before the recovery block keeps the target
         // untouched — this path must never re-read config or re-register providers.
-        if (intent?.action == ACTION_WAKE && isRunning) {
+        if (action == ACTION_WAKE && isRunning) {
             immediateRequested = true
             handler.removeCallbacks(tick)
             handler.post(tick)
             return START_STICKY
         }
 
-        // Android restarts a STICKY service with a null intent after a low-memory or
-        // doze kill. Falling through with no config would push whatever stale value
-        // `lat`/`lng` happen to hold — or 0,0 after a process death — which is exactly
-        // the "it jumped back to the real location" symptom. Recover from persistent
-        // storage instead, and if there is nothing to recover, bail out cleanly.
-        val recovered = intent?.action == ACTION_START || intent != null
-        if (recovered) {
-            readConfig(intent!!)
-        } else if (hasTarget) {
-            lat = lastLat
-            lng = lastLng
-        } else {
-            val restored = restoreFromPrefs()
-            if (!restored) {
+        // Only an explicit START carries a new coordinate. A STICKY restart arrives with
+        // a null intent; a WAKE intent carries no extras. Treating every non-null intent
+        // as config was a bug: after a process death a WAKE fell through with 0,0 and
+        // parked the mock in the Gulf of Guinea.
+        val fromStart = action == ACTION_START
+        if (fromStart) {
+            readConfig(intent)
+        } else if (!isRunning) {
+            if (hasTarget) {
+                setTarget(lastLat, lastLng)
+            } else if (!restoreFromPrefs()) {
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -326,8 +350,9 @@ class MockLocationService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
-            rememberTarget(lat, lng)
-            persistTarget(lat, lng)
+            PlayServicesMock.start(applicationContext)
+            rememberTarget(target.lat, target.lng)
+            persistTarget(target.lat, target.lng)
             FixSynthesizer.reset()
             startedAt = System.currentTimeMillis()
             tickCount = 0
@@ -335,6 +360,17 @@ class MockLocationService : Service() {
             push()
             WatchdogReceiver.arm(this)
             handler.postDelayed(tick, nextInterval())
+        } else if (fromStart) {
+            // The service was already alive (the normal case when the operator drags the
+            // pin while mocking). Apply the new coordinate now: waiting for the next tick
+            // leaves a window where the UI says B while every client still gets A.
+            rememberTarget(target.lat, target.lng)
+            persistTarget(target.lat, target.lng)
+            FixSynthesizer.reset()
+            PlayServicesMock.start(applicationContext)
+            immediateRequested = false
+            handler.removeCallbacks(tick)
+            handler.post(tick)
         }
         return START_STICKY
     }
@@ -350,14 +386,7 @@ class MockLocationService : Service() {
      * non-static path.
      */
     private fun persistTarget(la: Double, ln: Double) {
-        try {
-            getSharedPreferences(prefsName(), Context.MODE_PRIVATE).edit()
-                .putFloat("lat", la.toFloat())
-                .putFloat("lng", ln.toFloat())
-                .putBoolean("hasTarget", true)
-                .apply()
-        } catch (_: Throwable) {
-        }
+        writeTarget(this, la, ln)
     }
 
     private fun restoreFromPrefs(): Boolean = try {
@@ -365,9 +394,18 @@ class MockLocationService : Service() {
         if (!p.getBoolean("hasTarget", false)) {
             false
         } else {
-            lat = p.getFloat("lat", 0f).toDouble()
-            lng = p.getFloat("lng", 0f).toDouble()
-            rememberTarget(lat, lng)
+            val la = if (p.contains("latBits")) {
+                Double.fromBits(p.getLong("latBits", 0L))
+            } else {
+                p.getFloat("lat", 0f).toDouble()
+            }
+            val ln = if (p.contains("lngBits")) {
+                Double.fromBits(p.getLong("lngBits", 0L))
+            } else {
+                p.getFloat("lng", 0f).toDouble()
+            }
+            setTarget(la, ln)
+            rememberTarget(la, ln)
             true
         }
     } catch (_: Throwable) {
@@ -378,6 +416,7 @@ class MockLocationService : Service() {
         isRunning = false
         WatchdogReceiver.disarm(this)
         handler.removeCallbacksAndMessages(null)
+        PlayServicesMock.stop()
         detachProviders()
         FixSynthesizer.reset()
         thread.quitSafely()
@@ -457,8 +496,11 @@ class MockLocationService : Service() {
     }
 
     private fun readConfig(intent: Intent) {
-        lat = intent.getDoubleExtra(EXTRA_LAT, lat)
-        lng = intent.getDoubleExtra(EXTRA_LNG, lng)
+        val current = target
+        setTarget(
+            intent.getDoubleExtra(EXTRA_LAT, current.lat),
+            intent.getDoubleExtra(EXTRA_LNG, current.lng),
+        )
         speed = intent.getDoubleExtra(EXTRA_SPEED, speed)
         bearing = intent.getDoubleExtra(EXTRA_BEARING, bearing)
         intervalMs = intent.getLongExtra(EXTRA_INTERVAL, intervalMs)
@@ -480,9 +522,9 @@ class MockLocationService : Service() {
         if (routeLat.size >= 2 && routeLat.size == routeLng.size) {
             advanceAlongRoute(distance)
         } else {
-            val (nLat, nLng) = destination(lat, lng, bearing, distance)
-            lat = nLat
-            lng = nLng
+            val current = target
+            val (nLat, nLng) = destination(current.lat, current.lng, bearing, distance)
+            setTarget(nLat, nLng)
         }
     }
 
@@ -499,17 +541,16 @@ class MockLocationService : Service() {
         while (remaining > 0.0 && routeIndex < routeLat.size - 1) {
             val tLat = routeLat[routeIndex + 1]
             val tLng = routeLng[routeIndex + 1]
-            val toTarget = haversine(lat, lng, tLat, tLng)
-            bearing = bearingTo(lat, lng, tLat, tLng)
+            val current = target
+            val toTarget = haversine(current.lat, current.lng, tLat, tLng)
+            bearing = bearingTo(current.lat, current.lng, tLat, tLng)
             if (toTarget <= remaining || toTarget < 0.35) {
-                lat = tLat
-                lng = tLng
+                setTarget(tLat, tLng)
                 remaining -= toTarget
                 routeIndex += 1
             } else {
-                val (nLat, nLng) = destination(lat, lng, bearing, remaining)
-                lat = nLat
-                lng = nLng
+                val (nLat, nLng) = destination(current.lat, current.lng, bearing, remaining)
+                setTarget(nLat, nLng)
                 remaining = 0.0
             }
         }
@@ -521,26 +562,32 @@ class MockLocationService : Service() {
         val secondsSinceStart = if (startedAt == 0L) 0.0
         else (System.currentTimeMillis() - startedAt) / 1000.0
 
+        // One snapshot for the whole tick. Reading `lat` and `lng` separately could mix
+        // two target updates and post a fix that exists nowhere the operator selected.
+        val current = target
+
         // Health sweep: a provider can be silently dropped by the ROM (battery saver,
         // GMS restart, mock-app re-selection) without `setTestProviderLocation` ever
         // throwing. In that state the service looks healthy while clients fall back to
         // the real GPS — the exact symptom this sweep exists to catch.
         if (tickCount % 20 == 0L) verifyProvidersAlive()
 
+        var fusedFix: Location? = null
         for (name in providers) {
             val state = health[name] ?: continue
             if (!state.attached) continue
 
             try {
-                // The fix is synthesised per provider so `gps`, `network` and `fused`
-                // never report byte-identical values — a client comparing them is a
-                // standard check, and identical streams are the tell.
+                // Every provider reports the same selected coordinate. Accuracy and
+                // metadata still differ, but the position must not: a fused provider
+                // comparing two mock streams used to see them disagree by metres.
                 val loc = FixSynthesizer.build(
                     provider = name,
-                    targetLat = lat,
-                    targetLng = lng,
+                    targetLat = current.lat,
+                    targetLng = current.lng,
                     secondsSinceStart = secondsSinceStart,
                 )
+                if (name == "fused") fusedFix = loc
                 // Fixes this app reads back itself should not carry the mock bit. This
                 // does not hide the flag from client apps — see clearMockFlag.
                 FixSynthesizer.clearMockFlag(loc)
@@ -562,6 +609,18 @@ class MockLocationService : Service() {
                 }
             }
         }
+
+        // GMS' fused client is a separate pipeline from LocationManager's `fused` test
+        // provider. Feed it directly so apps built on FusedLocationProviderClient stop
+        // alternating between the mock and the real sensor.
+        val gmsFix = fusedFix ?: FixSynthesizer.build(
+            provider = "fused",
+            targetLat = current.lat,
+            targetLng = current.lng,
+            secondsSinceStart = secondsSinceStart,
+        )
+        FixSynthesizer.clearMockFlag(gmsFix)
+        PlayServicesMock.push(gmsFix)
     }
 
     /**

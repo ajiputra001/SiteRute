@@ -3,8 +3,9 @@
 Satu layar, satu pekerjaan: pilih satu koordinat, tahan di situ. Flutter untuk UI,
 Kotlin untuk `LocationManager` test provider yang dijalankan lewat foreground service.
 
-Tanpa root, tanpa Xposed, tanpa Play Services. Butuh satu sakelar di Developer
-options.
+Tanpa root, tanpa Xposed. Butuh satu sakelar di Developer options. Jalur Play Services
+fused ikut ditambal lewat `play-services-location`, tetapi kalau perangkat tidak punya
+GMS, test provider `gps`/`network` tetap bekerja.
 
 ---
 
@@ -39,8 +40,8 @@ flutter run
 flutter build apk --release    # build/app/outputs/flutter-apk/
 ```
 
-Flutter 3.24 · AGP 8.3.2 · Gradle 8.7 · Kotlin 1.9.22 · compileSdk/targetSdk 34 ·
-minSdk 24 · JDK 17.
+Flutter 3.50 · AGP 9.3.1 · Gradle 9.5 · Kotlin 2.4.20 · compileSdk 36 ·
+targetSdk 34 · minSdk 24 · JDK 17+ (JDK 21 is fine).
 
 Release ditandatangani keystore tetap di `android/keystore/siteroute-release.jks`
 (kredensial di `android/key.properties`). Keduanya git-ignored — **simpan salinannya**:
@@ -60,6 +61,7 @@ Tanpa `key.properties`, build jatuh ke debug key dan tidak bisa menimpa rilis.
 - Semua setelan (basemap, titik terakhir, kamera) tersimpan antar-restart.
 
 Tidak ada mode rute, kecepatan, arah gerak, atau jitter — posisi diam di satu titik.
+Koordinat yang dikirim selalu tepat sama; hanya metadata akurasi yang berubah.
 
 ---
 
@@ -86,6 +88,7 @@ android/app/src/main/kotlin/com/ajiputra/fake_gps/
   MainActivity.kt               # izin, gate AppOps, probe, start/stop, bridge updater
   MockLocationService.kt        # foreground service, test provider, auto-heal
   FixSynthesizer.kt             # sintesis fix per-provider
+  PlayServicesMock.kt           # mock mode GMS fused (reflection + dependency resmi)
   WatchdogReceiver.kt           # exact alarm untuk membangunkan proses
   DetectionSurface.kt           # audit permukaan deteksi
   UpdateChecker.kt              # manifest, unduh, verifikasi SHA-256, installer
@@ -97,19 +100,26 @@ android/app/src/main/kotlin/com/ajiputra/fake_gps/
 ## 5. Cara kerjanya
 
 **Provider.** Service mendaftarkan tiga test provider: `gps`, `network`, `fused`.
-`fused` adalah nama yang dibaca konsumen Play Services (`FusedLocationProviderClient`).
-Tiap provider dicatat statusnya — terpasang, jumlah kirim, jumlah gagal.
+`fused` adalah nama yang dibaca konsumen Play Services. Selain itu, `PlayServicesMock`
+memanggil `FusedLocationProviderClient.setMockMode(true)` + `setMockLocation()` lewat
+reflection. Ini penting: test provider `fused` hanya mengganti proxy AOSP, sedangkan
+aplikasi seperti Gojek/Grab/Google Maps memakai pipeline GMS sendiri. Tanpa langkah ini
+GMS masih bisa menyelipkan posisi asli di antara fix mock — sumber utama titik
+loncat-loncat. Dependency resmi `play-services-location` disertakan agar kelas client
+GMS ikut terpaket; pemanggilannya tetap lewat reflection supaya mudah dilepas atau
+diganti bila API GMS berubah.
 
-**Tick.** `HandlerThread` + `Handler`, basis 500 ms. Interval tiap tick diambil dari
-`nextInterval()`: ±18 % jitter plus sesekali jeda lebih panjang — meniru cadence provider
-asli, karena interval yang persis sama adalah sidik jari yang mudah dihitung klien.
+**Tick.** `HandlerThread` + `Handler`, basis 250 ms (4 Hz). Interval tiap tick diambil
+dari `nextInterval()`: ±8 % jitter, tanpa jeda panjang. Versi lama sesekali memberi jeda
+sampai 1,5 detik; fused provider menganggap jeda sebesar itu sebagai "provider hilang"
+lalu fallback ke sensor asli.
 
 **Pembentukan fix.** `FixSynthesizer` membangun tiap `Location` per provider:
 
-- **Drift** — random walk terbatas (Ornstein–Uhlenbeck) 0,3–2,5 m. Ponsel yang diam pun
-  bergerak sedikit; koordinat `double` yang identik selama berjam-jam bukan fix GPS.
-- **Speed & bearing** — turunan dari drift itu, jadi konsisten dengan selisih posisi
-  yang bisa dihitung klien.
+- **Posisi** — koordinat target yang dipilih operator, tepat sama di setiap fix dan di
+  setiap provider. Drift acak 0,3–2,5 m dari versi lama dihapus karena di aplikasi
+  target terlihat sebagai titik yang bergerak sendiri.
+- **Speed & bearing** — `0`, karena titiknya memang diam.
 - **Akurasi** — berubah tiap fix, bukan konstanta.
 - **Metadata** — `satellites`, `meanCn0`, `fixType`, akurasi vertikal/kecepatan dipilih
   dari kelas lingkungan koordinat (urban / suburban / rural / lepas pantai). Koordinat
@@ -175,12 +185,15 @@ seluler, karena banyak aplikasi driver membandingkan fix dengan BSSID Wi-Fi di s
 ## 6b. Kalau posisi balik ke lokasi asli
 
 1. **Optimasi baterai** — service dibekukan, tick berhenti.
-2. **Provider `fused` gagal** — aplikasi berbasis Play Services bisa tetap dapat posisi
-   asli.
+2. **Provider `fused`/GMS gagal** — aplikasi berbasis Play Services bisa tetap dapat
+   posisi asli. Build ini menambal jalur GMS lewat `PlayServicesMock`, tetapi perangkat
+   tanpa Play Services tetap hanya mengandalkan test provider.
 3. **Mock app dicabut** setelah update APK — nama paket berubah, jadi pilih ulang di
    Opsi pengembang.
 4. **Aplikasi target punya anti-mock** (`Location.isMock()`) — lihat 6a; bukan bug
    aplikasi ini.
+5. **Interval fix terlalu besar** — versi lama bisa jeda 1,5 detik; build ini 4 Hz
+   dengan gap maksimum di bawah 0,5 detik.
 
 ---
 
@@ -242,8 +255,8 @@ Nomor, teks, tombol, dan pesan otomatis bisa diubah dari `update.json` tanpa bui
 ## 8. Verifikasi
 
 ```bash
-flutter analyze   # 0 issue
-flutter test      # 12 test
+flutter analyze   # 0 error (info deprecation Flutter 3.50 diabaikan)
+flutter test      # 21 test
 ```
 
 Uji manual:
@@ -251,5 +264,28 @@ Uji manual:
 1. Pilih mock app + kecualikan optimasi baterai.
 2. Pilih titik → **Mulai mocking** → notifikasi muncul, status jadi `Mocking · 3/3`.
 3. Buka Google Maps → titik biru ada di lokasi mock.
-4. Buka app peta lain → titik berada di koordinat mock, tidak melompat.
-5. **Stop** → posisi kembali ke GPS asli.
+4. Diamkan 2–3 menit tanpa menyentuh peta. Titik harus tetap di koordinat yang sama,
+   bukan bergerak sendiri atau kembali ke GPS asli.
+5. Buka aplikasi berbasis Play Services (Gojek/Grab jika tersedia) → posisi harus
+   mengikuti titik mock.
+6. **Stop** → posisi kembali ke GPS asli.
+
+---
+
+## 9. Changelog v1.3.4
+
+- **Titik tidak lagi drift.** `FixSynthesizer` mengirim koordinat target yang sama
+  persis untuk `gps`, `network`, dan `fused`; speed/bearing `0`.
+- **Play Services fused mock.** `PlayServicesMock` memanggil `setMockMode` +
+  `setMockLocation` lewat reflection, menutup jalur GMS yang sering membuat posisi
+  bergantian mock ↔ asli.
+- **Tick 4 Hz tanpa gap panjang.** Gap maksimum di bawah 0,5 detik; versi lama bisa
+  1,5 detik dan memicu fallback ke sensor asli.
+- **Target atomik.** Lat/lng tidak lagi bisa terbaca campuran (lat baru + lng lama)
+  saat pengguna memindahkan titik.
+- **UI tidak lagi menimpa pin.** Service adalah follower; kalau koordinatnya berbeda,
+  UI mengirim ulang target, bukan memindahkan pin ke nilai service yang basi.
+- **Stop tidak nyangkut.** Tombol tidak balik ke "Stop" saat service sedang dibongkar.
+- **Persistensi presisi penuh.** Target disimpan sebagai bit `double`, bukan `float`.
+- **Upgrade toolchain.** Flutter 3.50, AGP 9.3.1, Gradle 9.5, Kotlin 2.4.20,
+  compileSdk 36, `shared_preferences_android` 2.5.5.

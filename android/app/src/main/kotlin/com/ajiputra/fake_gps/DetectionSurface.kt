@@ -74,11 +74,12 @@ object DetectionSurface {
     fun selfInfo(context: Context): Map<String, Any?> = try {
         val pm = context.packageManager
         val info = pm.getPackageInfo(context.packageName, 0)
+        val appInfo = info.applicationInfo
         mapOf(
             "packageName" to context.packageName,
-            "label" to pm.getApplicationLabel(info.applicationInfo!!).toString(),
+            "label" to (appInfo?.let { pm.getApplicationLabel(it) } ?: context.packageName).toString(),
             "versionName" to info.versionName,
-            "flags" to (info.applicationInfo.flags and
+            "flags" to ((appInfo?.flags ?: 0) and
                 android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE),
         )
     } catch (_: Throwable) {

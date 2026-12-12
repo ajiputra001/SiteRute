@@ -2,7 +2,7 @@
 /// bearing, jitter and route, but this build is a static dropper: it parks the fix
 /// on one coordinate and holds it there.
 class MockRequest {
-  const MockRequest({required this.lat, required this.lng, this.intervalMs = 500});
+  const MockRequest({required this.lat, required this.lng, this.intervalMs = 250});
 
   final double lat;
   final double lng;

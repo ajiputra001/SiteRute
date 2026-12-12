@@ -60,6 +60,13 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
   String? _lastError;
   bool _starting = false;
   DateTime? _startedAt;
+  /// Set by [_stop] so a status poll that lands before the service's `onDestroy`
+  /// does not flip the button straight back to Stop.
+  DateTime? _stoppedAt;
+  DateTime? _lastTargetSyncAt;
+  bool _syncingTarget = false;
+  bool _syncQueued = false;
+  bool _syncFailing = false;
   DateTime? _lastWatchdogAt;
   bool _reviving = false;
 
@@ -211,7 +218,10 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     _statusVN.value = status;
     setState(() {
       _source = settings.source;
-      _target = status.running ? LatLng(status.lat, status.lng) : settings.target;
+      // The saved point is the operator's choice; the service is a follower, not the
+      // source of truth. The old code adopted `status` here, so a stale/restarted
+      // service could drag the pin back to the previous location on cold start.
+      _target = settings.target;
       _follow = settings.follow;
       // No demo points: the list starts empty and only holds what the operator saves.
       _spots = spots;
@@ -226,6 +236,9 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     // frame behind the splash). Assigning `_target` alone does not move a live camera,
     // so the position is pushed explicitly once the real value is known.
     _recenterOnTarget();
+    // A service can survive an app restart at an older coordinate. Make the saved point
+    // win immediately instead of waiting for the next poll to drag the pin backwards.
+    if (status.running) unawaited(_ensureServiceTarget(force: true));
   }
 
   /// Normalises a raw camera rotation to -180…180 and publishes it.
@@ -292,33 +305,59 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     if (!mounted) return;
 
     _statusVN.value = status;
+    final now = DateTime.now();
 
     // A service takes a beat to register as foreground; a poll that lands in that
-    // window must not flip the button back and look like a refusal.
+    // window must not flip the button back and look like a refusal. The same applies
+    // in reverse while `stopService` is still unwinding.
     final withinStartGrace = !status.running &&
         _running &&
         _startedAt != null &&
-        DateTime.now().difference(_startedAt!) < const Duration(seconds: 3);
+        now.difference(_startedAt!) < const Duration(seconds: 3);
+    final withinStopGrace = status.running &&
+        !_running &&
+        _stoppedAt != null &&
+        now.difference(_stoppedAt!) < const Duration(seconds: 3);
 
-    final runningChanged = status.running != _running && !withinStartGrace;
-    final moved = status.running &&
-        (status.lat != _target.latitude || status.lng != _target.longitude);
-    final gateChanged = status.mockSelected != _status.mockSelected;
-    final healthChanged = status.health.length != _status.health.length;
+    final runningChanged =
+        status.running != _running && !withinStartGrace && !withinStopGrace;
+    final servicePoint = LatLng(status.lat, status.lng);
+    final targetMismatch =
+        status.running && distanceMeters(servicePoint, _target) > 0.5;
+    // Only a genuinely moving route should drag the pin. For the static app this is
+    // always false, so a target the operator just chose can never be overwritten by a
+    // one-tick-behind service snapshot.
+    final followService = targetMismatch && status.speed > 0.05;
 
-    if (runningChanged || moved || gateChanged || healthChanged) {
+    final gateChanged = status.mockSelected != _status.mockSelected ||
+        status.batteryUnrestricted != _status.batteryUnrestricted ||
+        status.locationGranted != _status.locationGranted;
+    final attached = status.health.where((h) => h.attached).length;
+    final previousAttached = _status.health.where((h) => h.attached).length;
+    final healthChanged = status.health.length != _status.health.length ||
+        attached != previousAttached;
+
+    if (runningChanged || followService || gateChanged || healthChanged) {
       setState(() {
         _status = status;
-        _running = status.running;
-        if (moved) _target = LatLng(status.lat, status.lng);
+        if (runningChanged) _running = status.running;
+        if (followService) _target = servicePoint;
       });
-      if (moved && _follow) _recenterOnTarget();
+      if (followService && _follow) _recenterOnTarget();
+    }
+
+    // The service is the follower. If it is still parked on an older coordinate,
+    // push the saved point again instead of moving the UI pin to the stale value.
+    if (targetMismatch && !followService) {
+      unawaited(_ensureServiceTarget());
     }
 
     final error = status.error;
     if (error != null && error != _lastError) {
       _lastError = error;
       _toast(error);
+    } else if (error == null) {
+      _lastError = null;
     }
 
     // Watchdog: the service claims to be running but has stopped delivering fixes.
@@ -331,6 +370,49 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
           now.difference(_lastWatchdogAt!) > const Duration(seconds: 6)) {
         _lastWatchdogAt = now;
         unawaited(_reviveService());
+      }
+    }
+  }
+
+  /// Pushes the UI's chosen point to the running service.
+  ///
+  /// The service used to be treated as authoritative: every status poll compared its
+  /// coordinate with [_target] and, when they differed, moved the map pin to the
+  /// service's value. With an async platform-channel update that is a visible
+  /// A→B→A jump. Now the UI owns the pin and the service is corrected, with a short
+  /// throttle so a transient mismatch does not spam the channel.
+  Future<void> _ensureServiceTarget({bool force = false}) async {
+    if (!_running && !_status.running) return;
+    if (_syncingTarget) {
+      // A newer tap landed while the channel call was in flight. Re-run once the
+      // current call completes so the service does not finish on the older point.
+      _syncQueued = true;
+      return;
+    }
+    final now = DateTime.now();
+    if (!force &&
+        _lastTargetSyncAt != null &&
+        now.difference(_lastTargetSyncAt!) < const Duration(seconds: 2)) {
+      return;
+    }
+    _lastTargetSyncAt = now;
+    _syncingTarget = true;
+    try {
+      await MockBridge.update(
+        lat: _target.latitude,
+        lng: _target.longitude,
+      );
+      _syncFailing = false;
+    } catch (e) {
+      if (!_syncFailing && mounted) {
+        _toast('Gagal menyinkronkan titik: $e');
+      }
+      _syncFailing = true;
+    } finally {
+      _syncingTarget = false;
+      if (_syncQueued) {
+        _syncQueued = false;
+        unawaited(_ensureServiceTarget(force: true));
       }
     }
   }
@@ -365,7 +447,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
       if (!granted) granted = await MockBridge.requestPermissions();
       if (!mounted) return;
       if (!granted) {
-        _toast('Izin lokasi belum diberikan — buka Diagnosa → Izin lokasi.');
+        _toast('Izin lokasi belum diberikan — izinkan lewat dialog yang muncul.');
         return;
       }
 
@@ -382,7 +464,11 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
         lng: _target.longitude,
       ));
       if (!mounted) return;
-      setState(() => _running = true);
+      setState(() {
+        _running = true;
+        _stoppedAt = null;
+        _syncFailing = false;
+      });
 
       // Confirm the service actually came up instead of trusting the intent.
       for (var attempt = 0; attempt < 10; attempt++) {
@@ -399,7 +485,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
       }
       if (!mounted) return;
       setState(() => _running = false);
-      _toast('Service belum terdeteksi — coba sekali lagi, atau buka Diagnosa.');
+      _toast('Service belum terdeteksi — coba sekali lagi.');
     } on PlatformException catch (e) {
       if (!mounted) return;
       if (e.code == 'MOCK_NOT_ALLOWED') {
@@ -494,17 +580,45 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
   Future<void> _stop() async {
     await MockBridge.stop();
     if (!mounted) return;
-    setState(() => _running = false);
+    setState(() {
+      _running = false;
+      _stoppedAt = DateTime.now();
+    });
+    // The service is torn down asynchronously; a status read racing `onDestroy` used
+    // to set `_running` back to true and leave the button stuck on Stop.
+    for (var attempt = 0; attempt < 8; attempt++) {
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      if (!mounted) return;
+      final status = await MockBridge.status();
+      if (!mounted) return;
+      _statusVN.value = status;
+      if (!status.running) {
+        setState(() {
+          _status = status;
+          _running = false;
+        });
+        return;
+      }
+    }
     await _refreshStatus();
   }
 
   void _setTarget(LatLng point, {bool moveCamera = true}) {
+    if (distanceMeters(point, _target) < 0.05) {
+      if (moveCamera) _recenterOnTarget();
+      if (_running || _status.running) {
+        unawaited(_ensureServiceTarget(force: true));
+      }
+      return;
+    }
     setState(() => _target = point);
     if (moveCamera) _recenterOnTarget();
-    if (_running) {
-      MockBridge.update(lat: point.latitude, lng: point.longitude);
-    }
     _persist();
+    // Fire-and-forget by design: the map must move on the same frame as the tap.
+    // [_ensureServiceTarget] retries from the status poll if the channel call fails.
+    if (_running || _status.running) {
+      unawaited(_ensureServiceTarget(force: true));
+    }
   }
 
   Future<void> _editCoordinates() async {
@@ -815,6 +929,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
           child: TextField(
             controller: _searchCtrl,
             textInputAction: TextInputAction.search,
+            onChanged: (_) => setState(() {}),
             onSubmitted: (_) => _search(),
             decoration: InputDecoration(
               hintText: 'Cari tempat atau alamat',
@@ -1182,6 +1297,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
               running: status.running,
               attached: status.health.where((h) => h.attached).length,
               total: status.health.isEmpty ? 3 : status.health.length,
+              fusedMock: status.fusedMock,
             ),
           ),
         ),
@@ -1428,11 +1544,14 @@ class _StatusPill extends StatelessWidget {
     required this.running,
     required this.attached,
     required this.total,
+    required this.fusedMock,
   });
 
   final bool running;
   final int attached;
   final int total;
+  /// Play Services' fused mock mode is the path that covers Gojek/Grab/Google Maps.
+  final bool fusedMock;
 
   @override
   Widget build(BuildContext context) {
@@ -1450,7 +1569,9 @@ class _StatusPill extends StatelessWidget {
         const SizedBox(width: 7),
         Flexible(
           child: Text(
-            running ? 'Mocking · $attached/$total' : 'Siap',
+            running
+                ? 'Mocking · $attached/$total${fusedMock ? ' · GMS' : ''}'
+                : 'Siap',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.labelLarge?.copyWith(

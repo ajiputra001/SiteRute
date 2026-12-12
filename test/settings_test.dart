@@ -32,7 +32,7 @@ void main() {
 
       expect(map['lat'], -6.2);
       expect(map['lng'], 106.8);
-      expect(map['intervalMs'], 500);
+      expect(map['intervalMs'], 250);
       expect(map['speed'], 0.0);
       expect(map['bearing'], 0.0);
       expect(map['jitter'], 0.0);

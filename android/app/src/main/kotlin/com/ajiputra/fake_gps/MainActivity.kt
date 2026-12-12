@@ -113,35 +113,40 @@ class MainActivity : FlutterActivity() {
 
     // ---------------------------------------------------------------- status
 
-    private fun statusMap(): Map<String, Any?> = mapOf(
-        "running" to MockLocationService.isRunning,
-        "lat" to MockLocationService.lat,
-        "lng" to MockLocationService.lng,
-        "speed" to MockLocationService.speed,
-        "bearing" to MockLocationService.bearing,
-        "intervalMs" to MockLocationService.intervalMs,
-        "uptimeMs" to if (MockLocationService.startedAt == 0L) 0L
-            else System.currentTimeMillis() - MockLocationService.startedAt,
-        "providers" to MockLocationService.providers.toList(),
-        "health" to MockLocationService.healthSnapshot(),
-        "error" to MockLocationService.lastError,
-        "tickCount" to MockLocationService.tickCount,
-        "lastTickAt" to MockLocationService.lastTickAt,
-        "stale" to (
-            MockLocationService.isRunning &&
-                MockLocationService.lastTickAt > 0L &&
-                System.currentTimeMillis() - MockLocationService.lastTickAt >
-                MockLocationService.STALE_THRESHOLD_MS
-            ),
-        // Answered from a value cached at resume/start instead of two binder calls
-        // per second. The cache is refreshed by `refreshGates()`.
-        "mockSelected" to gateMockSelected,
-        "batteryUnrestricted" to gateBatteryUnrestricted,
-        "locationGranted" to gateLocationGranted,
-        // Without exact-alarm access the watchdog degrades to an inexact alarm, which
-        // barely survives a ColorOS freeze. Surfaced so the UI can ask for it.
-        "exactAlarmGranted" to canScheduleExactAlarms(),
-    )
+    private fun statusMap(): Map<String, Any?> {
+        val target = MockLocationService.target
+        return mapOf(
+            "running" to MockLocationService.isRunning,
+            "lat" to target.lat,
+            "lng" to target.lng,
+            "speed" to MockLocationService.speed,
+            "bearing" to MockLocationService.bearing,
+            "intervalMs" to MockLocationService.intervalMs,
+            "uptimeMs" to if (MockLocationService.startedAt == 0L) 0L
+                else System.currentTimeMillis() - MockLocationService.startedAt,
+            "providers" to MockLocationService.providers.toList(),
+            "health" to MockLocationService.healthSnapshot(),
+            "error" to MockLocationService.lastError,
+            "tickCount" to MockLocationService.tickCount,
+            "lastTickAt" to MockLocationService.lastTickAt,
+            "stale" to (
+                MockLocationService.isRunning &&
+                    MockLocationService.lastTickAt > 0L &&
+                    System.currentTimeMillis() - MockLocationService.lastTickAt >
+                    MockLocationService.STALE_THRESHOLD_MS
+                ),
+            // Answered from a value cached at resume/start instead of two binder calls
+            // per second. The cache is refreshed by `refreshGates()`.
+            "mockSelected" to gateMockSelected,
+            "batteryUnrestricted" to gateBatteryUnrestricted,
+            "locationGranted" to gateLocationGranted,
+            // Without exact-alarm access the watchdog degrades to an inexact alarm, which
+            // barely survives a ColorOS freeze. Surfaced so the UI can ask for it.
+            "exactAlarmGranted" to canScheduleExactAlarms(),
+            // GMS fused mock mode is a separate pipeline from the test providers.
+            "fusedMock" to PlayServicesMock.active,
+        )
+    }
 
     @Volatile private var gateMockSelected: Boolean = false
     @Volatile private var gateBatteryUnrestricted: Boolean = false
@@ -288,8 +293,9 @@ class MainActivity : FlutterActivity() {
      */
     private fun probe(): Map<String, Any?> {
         val manager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
-        val targetLat = MockLocationService.lat
-        val targetLng = MockLocationService.lng
+        val target = MockLocationService.target
+        val targetLat = target.lat
+        val targetLng = target.lng
         val rows = mutableListOf<Map<String, Any?>>()
 
         for (name in MockLocationService.PROVIDER_NAMES) {
@@ -455,11 +461,14 @@ class MainActivity : FlutterActivity() {
             return
         }
 
-        val startLat = (args["lat"] as? Number)?.toDouble() ?: 0.0
-        val startLng = (args["lng"] as? Number)?.toDouble() ?: 0.0
+        val current = MockLocationService.target
+        val startLat = (args["lat"] as? Number)?.toDouble() ?: current.lat
+        val startLng = (args["lng"] as? Number)?.toDouble() ?: current.lng
         // Remember the target before the service sees it, so a STICKY restart or a
         // process death resumes this point rather than 0,0 or a stale one.
+        MockLocationService.setTarget(startLat, startLng)
         MockLocationService.rememberTarget(startLat, startLng)
+        MockLocationService.persistTarget(startLat, startLng)
 
         val intent = Intent(this, MockLocationService::class.java).apply {
             action = MockLocationService.ACTION_START
@@ -467,7 +476,7 @@ class MainActivity : FlutterActivity() {
             putExtra(MockLocationService.EXTRA_LNG, startLng)
             putExtra(MockLocationService.EXTRA_SPEED, (args["speed"] as? Number)?.toDouble() ?: 0.0)
             putExtra(MockLocationService.EXTRA_BEARING, (args["bearing"] as? Number)?.toDouble() ?: 0.0)
-            putExtra(MockLocationService.EXTRA_INTERVAL, (args["intervalMs"] as? Number)?.toLong() ?: 500L)
+            putExtra(MockLocationService.EXTRA_INTERVAL, (args["intervalMs"] as? Number)?.toLong() ?: 250L)
             putExtra(MockLocationService.EXTRA_JITTER, (args["jitter"] as? Number)?.toDouble() ?: 0.0)
             putExtra(MockLocationService.EXTRA_LOOP, args["loop"] as? Boolean ?: false)
             putExtra(MockLocationService.EXTRA_ROUTE_LAT, toDoubleArray(args["routeLat"]))
@@ -552,13 +561,21 @@ class MainActivity : FlutterActivity() {
         MockLocationService.intervalMs = (args["intervalMs"] as? Number)?.toLong() ?: MockLocationService.intervalMs
         MockLocationService.jitterMeters = (args["jitter"] as? Number)?.toDouble() ?: MockLocationService.jitterMeters
         (args["loop"] as? Boolean)?.let { MockLocationService.loopRoute = it }
-        (args["lat"] as? Number)?.let { MockLocationService.lat = it.toDouble() }
-        (args["lng"] as? Number)?.let { MockLocationService.lng = it.toDouble() }
-        if (args.containsKey("lat") || args.containsKey("lng")) {
-            val la = (args["lat"] as? Number)?.toDouble() ?: MockLocationService.lat
-            val ln = (args["lng"] as? Number)?.toDouble() ?: MockLocationService.lng
+
+        val latArg = args["lat"] as? Number
+        val lngArg = args["lng"] as? Number
+        if (latArg != null || lngArg != null) {
+            // One atomic write, then an immediate push. The previous code assigned
+            // latitude and longitude separately on the main thread, so a ticker thread
+            // could interleave and post a mixed old/new coordinate.
+            val current = MockLocationService.target
+            val la = latArg?.toDouble() ?: current.lat
+            val ln = lngArg?.toDouble() ?: current.lng
+            MockLocationService.setTarget(la, ln)
             MockLocationService.rememberTarget(la, ln)
             MockLocationService.persistTarget(la, ln)
+            FixSynthesizer.reset()
+            MockLocationService.requestImmediatePush(this)
         }
         if (args.containsKey("routeLat")) {
             MockLocationService.setRoute(

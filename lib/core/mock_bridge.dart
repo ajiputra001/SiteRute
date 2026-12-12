@@ -100,7 +100,7 @@ class MockStatus {
     this.lng = 0,
     this.speed = 0,
     this.bearing = 0,
-    this.intervalMs = 500,
+    this.intervalMs = 250,
     this.tickCount = 0,
     this.uptimeMs = 0,
     this.providers = const <String>[],
@@ -112,6 +112,7 @@ class MockStatus {
     this.lastTickAt = 0,
     this.stale = false,
     this.exactAlarmGranted = false,
+    this.fusedMock = false,
   });
 
   final bool running;
@@ -136,6 +137,10 @@ class MockStatus {
   /// Whether the OS allows exact alarms. Required for the anti-freeze watchdog.
   final bool exactAlarmGranted;
 
+  /// True when Play Services' own fused mock mode is engaged. This is the path used
+  /// by drivers' apps (Gojek/Grab) that bypass `LocationManager` test providers.
+  final bool fusedMock;
+
   static const MockStatus idle = MockStatus();
 
   Duration get tickRate => Duration(milliseconds: intervalMs);
@@ -147,7 +152,7 @@ class MockStatus {
         lng: (map['lng'] as num?)?.toDouble() ?? 0,
         speed: (map['speed'] as num?)?.toDouble() ?? 0,
         bearing: (map['bearing'] as num?)?.toDouble() ?? 0,
-        intervalMs: (map['intervalMs'] as num?)?.toInt() ?? 500,
+        intervalMs: (map['intervalMs'] as num?)?.toInt() ?? 250,
         tickCount: (map['tickCount'] as num?)?.toInt() ?? 0,
         uptimeMs: (map['uptimeMs'] as num?)?.toInt() ?? 0,
         providers: (map['providers'] as List<Object?>? ?? const [])
@@ -164,6 +169,7 @@ class MockStatus {
         lastTickAt: (map['lastTickAt'] as num?)?.toInt() ?? 0,
         stale: map['stale'] as bool? ?? false,
         exactAlarmGranted: map['exactAlarmGranted'] as bool? ?? false,
+        fusedMock: map['fusedMock'] as bool? ?? false,
       );
 }
 

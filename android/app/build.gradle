@@ -1,7 +1,10 @@
 plugins {
     id "com.android.application"
+    // `android.builtInKotlin=false` in gradle.properties keeps AGP 9 from taking over
+    // Kotlin. Using the standalone 2.4.20 plugin keeps Flutter's version check happy
+    // and avoids the AGP-bundled 2.4.10 deprecation warning.
     id "kotlin-android"
-    // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
+    // The Flutter Gradle Plugin must be applied after the Android and Kotlin plugins.
     id "dev.flutter.flutter-gradle-plugin"
 }
 
@@ -23,16 +26,12 @@ if (keystorePropertiesFile.exists()) {
 
 android {
     namespace = "com.ajiputra.fake_gps"
-    compileSdk = 34
+    compileSdk = 36
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-    }
-
-    kotlinOptions {
-        jvmTarget = JavaVersion.VERSION_17
     }
 
     signingConfigs {
@@ -83,6 +82,22 @@ android {
             versionNameSuffix = "-dev"
         }
     }
+}
+
+// AGP 9's built-in Kotlin support exposes the standard Kotlin extension rather than
+// the old `android.kotlinOptions` block.
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+    }
+}
+
+dependencies {
+    // PlayServicesMock talks to this client by reflection so the fix survives even if
+    // the app is built without the location AAR in the future. The AAR itself is what
+    // makes `com.google.android.gms.location.LocationServices` present in the APK
+    // classloader; reflection cannot see a class that was never packaged.
+    implementation "com.google.android.gms:play-services-location:21.4.0"
 }
 
 flutter {

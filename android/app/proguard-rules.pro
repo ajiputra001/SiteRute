@@ -8,3 +8,9 @@
     private int mFieldsMask;
     private byte mFieldsMask;
 }
+
+# PlayServicesMock loads LocationServices/FusedLocationProviderClient by name. There is
+# no static reference for R8 to follow, so without this the whole fused client (and the
+# GMS anti-jump path) would be stripped from the release build.
+-keep class com.google.android.gms.location.** { *; }
+-keep class com.google.android.gms.common.** { *; }

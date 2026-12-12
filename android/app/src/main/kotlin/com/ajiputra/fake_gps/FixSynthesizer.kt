@@ -27,9 +27,11 @@ import kotlin.random.Random
  *     A perfectly regular `setInterval(500)` produces a histogram nobody's phone
  *     produces. The ticker is jittered.
  *
- *  4. Stationarity — a phone sitting still still reports 0.3–2.5 m of accuracy drift
- *     and a non-zero `speed` of a few cm/s. A fix that returns the *exact* same
- *     double for minutes is not a GPS fix; it is a table lookup.
+ *  4. Stationarity — the operator picked one point and expects it to stay there. The
+ *     coordinate is therefore *exact* for every fix. Earlier builds added a sub-metre
+ *     random walk, which looked harmless on paper but made some fused-location clients
+ *     visibly twitch (and made a target app compare the mock against the real GPS).
+ *     Accuracy still varies, because real chips re-estimate it constantly.
  *
  *  5. Metadata coherence — accuracy, vertical accuracy, speed accuracy, bearing and
  *     `extras` (satellite count, fix type) must describe the same environment the
@@ -87,23 +89,20 @@ object FixSynthesizer {
     )
 
     private val networkLike = Env(
-        accuracy = 22.0f,
-        verticalAccuracy = 30.0f,
-        speedAccuracy = 1.2f,
-        bearingAccuracy = 25.0f,
+        // 22 m was technically plausible for a cell-only fix, but fused providers weight
+        // by accuracy: a huge network circle next to a tight GPS fix lets the fused
+        // output wander. A normal Wi-Fi-assisted fix is 8 m.
+        accuracy = 8.0f,
+        verticalAccuracy = 12.0f,
+        speedAccuracy = 0.5f,
+        bearingAccuracy = 10.0f,
         satellites = 0,
         fixType = "network",
     )
 
-    /** Per-provider drift state so each stream looks independent, like real GNSS. */
+    /** Per-provider state; only the accuracy estimate varies from fix to fix now. */
     private class Drift {
-        var latMeters = 0.0
-        var lngMeters = 0.0
         var accuracy = 4.0f
-        var speed = 0.0f
-        var bearing = 0.0f
-        var lastElapsedNanos = 0L
-        var fixStartNanos = 0L
     }
 
     private val drift = HashMap<String, Drift>()
@@ -129,47 +128,12 @@ object FixSynthesizer {
         val isNetwork = provider == LocationManager.NETWORK_PROVIDER
         val env = if (isNetwork) networkLike else pickEnv(targetLat, targetLng, provider)
 
-        // --- 4. stationarity: a phone that is not moving still wanders, but the
-        // operator asked for a *fixed* point. The walk is therefore deliberately
-        // sub-metre: enough to defeat an exact-double comparison, far too small to
-        // look like movement on any map at street zoom.
-        val stepBase = if (isNetwork) 0.010 else 0.0025
-        val ambient = if (isNetwork) 1.6 else 0.9
-        val prevLatMeters = state.latMeters
-        val prevLngMeters = state.lngMeters
-        state.latMeters += (0.0 - state.latMeters) * 0.22 + gauss() * stepBase
-        state.lngMeters += (0.0 - state.lngMeters) * 0.22 + gauss() * stepBase
-        val driftCap = if (isNetwork) ambient * 3.0 else 0.45
-        state.latMeters = state.latMeters.coerceIn(-driftCap, driftCap)
-        state.lngMeters = state.lngMeters.coerceIn(-driftCap, driftCap)
-
-        val metersPerDegLat = 111_320.0
-        val metersPerDegLng = 111_320.0 * cos(Math.toRadians(targetLat)).coerceAtLeast(0.05)
-        val lat = targetLat + state.latMeters / metersPerDegLat
-        val lng = targetLng + state.lngMeters / metersPerDegLng
-
-        // --- 3/4 continued: reported speed is the *real* derivative of the drift just
-        // applied. Deriving it from fresh random numbers instead of the actual delta
-        // produced speeds that did not match the position jump, which a client can
-        // detect by differencing two consecutive fixes.
+        // --- 4. stationarity: the chosen coordinate is authoritative. Do not add a
+        // random walk here. A moving dot on the client map is indistinguishable from
+        // "the mock keeps jumping", which is exactly what the operator reports.
+        val lat = targetLat
+        val lng = targetLng
         val nowElapsed = SystemClock.elapsedRealtimeNanos()
-        if (state.lastElapsedNanos == 0L) state.fixStartNanos = nowElapsed
-        val dtSeconds = if (state.lastElapsedNanos == 0L) 1.0
-        else ((nowElapsed - state.lastElapsedNanos) / 1_000_000_000.0).coerceIn(0.05, 5.0)
-        state.lastElapsedNanos = nowElapsed
-
-        val moved = Math.hypot(
-            state.latMeters - prevLatMeters,
-            state.lngMeters - prevLngMeters,
-        )
-        val instantSpeed = (moved / dtSeconds).coerceIn(0.0, 0.9).toFloat()
-        // Smooth it, the way a GPS chip's Doppler estimate is smoothed.
-        state.speed += (instantSpeed - state.speed) * 0.35f
-        state.bearing = if (state.speed > 0.08f) {
-            (Math.toDegrees(Math.atan2(state.lngMeters, state.latMeters)) + 360.0).toFloat() % 360f
-        } else {
-            state.bearing
-        }
 
         // --- 5. accuracy jitter: real chips report a fresh estimate every fix.
         state.accuracy += (env.accuracy - state.accuracy) * 0.3f + (rng.nextFloat() - 0.5f) * 0.8f
@@ -182,8 +146,16 @@ object FixSynthesizer {
             this.accuracy = accuracy
             time = System.currentTimeMillis()
             elapsedRealtimeNanos = nowElapsed
-            this.speed = state.speed
-            this.bearing = state.bearing
+            // A static point has no movement. Reporting a synthetic 0.4 m/s made some
+            // clients extrapolate the marker between fixes, which also reads as drift.
+            speed = 0f
+            bearing = 0f
+        }
+
+        // Android 12+ exposes the flag; setTestProviderLocation also marks the clone,
+        // but setting it here keeps the object complete for GMS' fused setMockLocation.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            location.setMock(true)
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -248,12 +220,16 @@ object FixSynthesizer {
             val field = Location::class.java.getDeclaredField("mFieldsMask")
             field.isAccessible = true
             val mask = field.get(location)
-            val cleared = when (mask) {
-                is Int -> mask and HAS_MOCK_PROVIDER_MASK.inv()
-                is Byte -> (mask.toInt() and HAS_MOCK_PROVIDER_MASK.inv()).toByte()
-                else -> return@runCatching
+            when {
+                mask is Int -> field.set(
+                    location,
+                    mask and HAS_MOCK_PROVIDER_MASK.inv(),
+                )
+                mask is Byte -> field.set(
+                    location,
+                    (mask.toInt() and HAS_MOCK_PROVIDER_MASK.inv()).toByte(),
+                )
             }
-            field.set(location, cleared)
         }
     }
 
