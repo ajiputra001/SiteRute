@@ -7,6 +7,7 @@ import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.util.Base64
 import android.util.Log
 import androidx.core.content.FileProvider
 import org.json.JSONObject
@@ -102,7 +103,7 @@ object UpdateChecker {
         val failures = StringBuilder()
 
         for (base in UpdateConfig.MANIFEST_MIRRORS) {
-            val busted = base + manifestCacheBuster()
+            val busted = base + manifestCacheBuster(base)
             val raw = try {
                 httpGet(busted)
             } catch (t: Throwable) {
@@ -146,8 +147,10 @@ object UpdateChecker {
     private const val TAG = "UpdateChecker"
 
     /** Minute-granularity token; the CDN edge then keys on it. */
-    private fun manifestCacheBuster(): String =
-        "?t=" + (System.currentTimeMillis() / 60_000L)
+    private fun manifestCacheBuster(base: String): String {
+        val sep = if (base.contains('?')) '&' else '?'
+        return "${sep}t=" + (System.currentTimeMillis() / 60_000L)
+    }
 
     /**
      * Returns the manifest to trust right now.
@@ -159,31 +162,43 @@ object UpdateChecker {
     fun effectiveManifest(context: Context): Manifest? =
         fetchManifest(context) ?: cached(context)
 
-    private fun parse(raw: String): Manifest? = try {
-        val o = JSONObject(raw)
-        // Accept either a bare object or `{ "android": {...} }` so one file can describe
-        // several platforms later without breaking this parser.
-        val body = o.optJSONObject("android") ?: o
-        val code = body.optInt("versionCode", 0)
-        val url = body.optString("apkUrl", "")
-        if (code <= 0 || url.isBlank()) {
+    private fun parse(raw: String): Manifest? {
+        return try {
+            val o = JSONObject(raw)
+            // GitHub's Contents API wraps the file as base64 in a JSON envelope. We
+            // prefer that endpoint for freshness (raw.githubusercontent.com caches for
+            // 5 minutes), so unwrap it before parsing the manifest itself.
+            if (o.optString("encoding").equals("base64", ignoreCase = true)) {
+                val content = o.optString("content", "")
+                if (content.isNotBlank()) {
+                    val decoded = String(Base64.decode(content, Base64.DEFAULT))
+                    parse(decoded)?.let { return it }
+                }
+            }
+            // Accept either a bare object or `{ "android": {...} }` so one file can
+            // describe several platforms later without breaking this parser.
+            val body = o.optJSONObject("android") ?: o
+            val code = body.optInt("versionCode", 0)
+            val url = body.optString("apkUrl", "")
+            if (code <= 0 || url.isBlank()) {
+                null
+            } else {
+                Manifest(
+                    versionCode = code,
+                    versionName = body.optString("versionName", code.toString()),
+                    apkUrl = url,
+                    sha256 = body.optString("sha256", "").takeIf { it.isNotBlank() },
+                    notes = body.optString("notes", "").takeIf { it.isNotBlank() },
+                    // `force` defaults to true: this app's whole point is that a stale
+                    // build must not keep running. An explicit `false` is the opt-out.
+                    force = body.optBoolean("force", true),
+                    minVersionCode = body.optInt("minVersionCode", code),
+                    promo = parsePromo(body.optJSONObject("promo")),
+                )
+            }
+        } catch (_: Throwable) {
             null
-        } else {
-            Manifest(
-                versionCode = code,
-                versionName = body.optString("versionName", code.toString()),
-                apkUrl = url,
-                sha256 = body.optString("sha256", "").takeIf { it.isNotBlank() },
-                notes = body.optString("notes", "").takeIf { it.isNotBlank() },
-                // `force` defaults to true: this app's whole point is that a stale build
-                // must not keep running. An explicit `false` is the opt-out.
-                force = body.optBoolean("force", true),
-                minVersionCode = body.optInt("minVersionCode", code),
-                promo = parsePromo(body.optJSONObject("promo")),
-            )
         }
-    } catch (_: Throwable) {
-        null
     }
 
     /**

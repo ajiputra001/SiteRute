@@ -320,3 +320,12 @@ Uji manual:
   secara manual kapan saja; ada toast "Sudah versi terbaru" atau "Pembaruan tersedia".
 - **Pesan Play Protect lebih jelas**: `INSTALL_FAILED_VERIFICATION_FAILURE`
   diterjemahkan menjadi ajakan menekan "Coba lagi" alih-alih kode mentah.
+
+### v1.3.7 — manifest benar-benar segar
+
+- **GitHub Contents API jadi mirror pertama.** `raw.githubusercontent.com`
+  memakai Fastly dengan `cache-control: max-age=300` dan ternyata mengabaikan
+  query `?t=` saat cache, jadi rilis baru bisa tak terlihat sampai 5 menit.
+  API GitHub (`/contents/update.json`) segar (60 detik) dan parser kini bisa
+  membuka amplop base64-nya; kalau kena rate limit, fetch otomatis lanjut ke raw.
+- **Cache-buster `&t=`** dipakai untuk URL yang sudah punya query string.

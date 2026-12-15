@@ -44,6 +44,13 @@ object UpdateConfig {
      * an edge cache that can lag by hours and is therefore last.
      */
     val MANIFEST_MIRRORS: List<String> = listOf(
+        // The Contents API is first because raw.githubusercontent.com's Fastly edge
+        // ignores query strings when caching and holds update.json for 5 minutes
+        // (`cache-control: max-age=300`). A release published moments ago would be
+        // invisible to anyone opening the app inside that window. The API is fresh
+        // (60 s edge, rate-limited 60/h/IP unauthenticated); if it is throttled the
+        // fetch simply falls through to the raw URL below.
+        "https://api.github.com/repos/ajiputra001/SiteRute/contents/update.json?ref=main",
         MANIFEST_URL,
         "https://ajiputra001.github.io/SiteRute/update.json",
         "https://cdn.jsdelivr.net/gh/ajiputra001/SiteRute@main/update.json",
