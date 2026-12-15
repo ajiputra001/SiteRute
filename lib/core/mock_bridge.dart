@@ -204,6 +204,9 @@ class MockBridge {
     return MockStatus.fromMap(raw);
   }
 
+  /// Android app cache directory, used by the tile disk cache. Null elsewhere.
+  static Future<String?> cacheDir() async => _invoke<String>('cacheDir');
+
   /// Asks the platform what each provider currently reports — the honest check.
   ///
   /// Deliberately unused by the UI: the diagnostics sheet was removed on request, and

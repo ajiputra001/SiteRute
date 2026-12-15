@@ -256,7 +256,7 @@ Nomor, teks, tombol, dan pesan otomatis bisa diubah dari `update.json` tanpa bui
 
 ```bash
 flutter analyze   # 0 error (info deprecation Flutter 3.50 diabaikan)
-flutter test      # 21 test
+flutter test      # 25 test
 ```
 
 Uji manual:
@@ -272,7 +272,9 @@ Uji manual:
 
 ---
 
-## 9. Changelog v1.3.4
+## 9. Changelog
+
+### v1.3.4
 
 - **Titik tidak lagi drift.** `FixSynthesizer` mengirim koordinat target yang sama
   persis untuk `gps`, `network`, dan `fused`; speed/bearing `0`.
@@ -289,3 +291,23 @@ Uji manual:
 - **Persistensi presisi penuh.** Target disimpan sebagai bit `double`, bukan `float`.
 - **Upgrade toolchain.** Flutter 3.50, AGP 9.3.1, Gradle 9.5, Kotlin 2.4.20,
   compileSdk 36, `shared_preferences_android` 2.5.5.
+
+### v1.3.5 — peta lebih cepat tampil
+
+- **Tile provider baru (`ResilientTileProvider`).** Menggantikan default
+  `NetworkTileProvider` yang memakai `RetryClient` + exponential backoff dan tanpa
+  timeout. Setiap tile sekarang punya timeout jelas, fallback cepat, dan circuit
+  breaker: setelah 3 kegagalan, host utama dilewati 60 detik lalu langsung ke mirror.
+- **Hedged request.** Kalau host utama belum menjawab dalam 1,8 detik, mirror (OSM/Esri)
+  langsung diambil paralel; tile pertama muncul tanpa menunggu timeout panjang.
+- **Cache memori + disk.** Tile yang sudah pernah tampil disimpan di
+  `cache/map_tiles` (MD5 URL) dan cache LRU memori, jadi buka ulang aplikasi atau
+  kembali ke area yang sudah dilihat langsung tampil.
+- **Image cache Flutter aktif lagi.** `fallbackUrl` bawaan flutter_map sebelumnya
+  mematikan cache gambar; provider baru memakai key URL utama saja.
+- **Auto-retry tile gagal.** Tile yang gagal total menampilkan placeholder transparan
+  dan di-retry otomatis tiap 6 detik; tile yang sudah berhasil diambil dari cache.
+- **Fallback untuk semua basemap.** OSM kini fallback ke Esri Street; Google/Esri
+  fallback ke OSM. Google Satellite memakai `lyrs=y` (satelit + label jalan).
+- **User-Agent diperbaiki** ke `com.ajiputra.telemetrykit` (sebelumnya masih
+  `com.ajiputra.fake_gps`).

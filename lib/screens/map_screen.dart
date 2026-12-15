@@ -7,6 +7,7 @@ import 'package:latlong2/latlong.dart';
 
 import '../core/geo.dart';
 import '../core/mock_bridge.dart';
+import '../core/resilient_tile_provider.dart';
 import '../core/update_bridge.dart';
 import '../models/map_source.dart';
 import '../models/mock_request.dart';
@@ -73,6 +74,17 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
   List<Spot> _spots = <Spot>[];
   List<Spot> _searchResults = <Spot>[];
   Timer? _poll;
+
+  /// Inputs for the resilient tile loader. The provider is recreated per basemap
+  /// so switching sources never shares one closed HTTP client between layers.
+  String? _tileCacheDir;
+  ResilientTileProvider? _tileProvider;
+  final StreamController<void> _tileReset = StreamController<void>.broadcast();
+  Timer? _tileRetryTimer;
+
+  /// Transparent placeholder shown when a tile exhausts primary + fallback.
+  static final MemoryImage _blankTile =
+      MemoryImage(TileProvider.transparentImage);
 
   /// Latest manifest verdict. Null until the first probe returns; a null here reads as
   /// "no update", so a dead network never shows a popup.
@@ -200,6 +212,9 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     _poll?.cancel();
     _updateTimer?.cancel();
     _promoTimer?.cancel();
+    _tileRetryTimer?.cancel();
+    _tileReset.close();
+    _tileProvider?.dispose();
     _statusVN.dispose();
     _bearingVN.dispose();
     _searchCtrl.dispose();
@@ -213,9 +228,17 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     final spots = await SpotStore.load();
     final status = await MockBridge.status();
     final dismissal = await PromoStore.dismissal();
+    String? cacheDir;
+    try {
+      cacheDir = await MockBridge.cacheDir();
+    } catch (_) {
+      // Disk cache is optional; a channel glitch must never block the map.
+    }
 
     if (!mounted) return;
     _statusVN.value = status;
+    _tileCacheDir = cacheDir;
+    _tileProvider = ResilientTileProvider(cacheDirectory: cacheDir);
     setState(() {
       _source = settings.source;
       // The saved point is the operator's choice; the service is a follower, not the
@@ -764,8 +787,24 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
   Future<void> _pickSource() async {
     final picked = await showMapSourceSheet(context, _source);
     if (picked == null || !mounted) return;
-    setState(() => _source = picked);
+    setState(() {
+      _source = picked;
+      // The old TileLayer disposes its provider when its key changes, so the
+      // new basemap must get its own client instead of reusing a closed one.
+      _tileProvider = ResilientTileProvider(cacheDirectory: _tileCacheDir);
+    });
     _persist();
+  }
+
+  /// If a tile fails even after primary + fallback, ask flutter_map to reload
+  /// the visible tiles once after a short pause. Tiles already decoded come
+  /// straight from Flutter's image cache; only the missing ones hit the network.
+  void _scheduleTileRetry() {
+    if (_tileRetryTimer?.isActive ?? false) return;
+    _tileRetryTimer = Timer(const Duration(seconds: 6), () {
+      if (!mounted) return;
+      _tileReset.add(null);
+    });
   }
 
   void _toast(String message) {
@@ -891,7 +930,12 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
             urlTemplate: _source.urlTemplate,
             fallbackUrl: _source.fallbackUrl,
             subdomains: _source.subdomains,
-            userAgentPackageName: 'com.ajiputra.fake_gps',
+            userAgentPackageName: 'com.ajiputra.telemetrykit',
+            tileProvider: _tileProvider,
+            errorImage: _blankTile,
+            errorTileCallback: (tile, error, stack) => _scheduleTileRetry(),
+            evictErrorTileStrategy: EvictErrorTileStrategy.notVisible,
+            reset: _tileReset.stream,
             maxNativeZoom: _source.maxZoom,
             maxZoom: _source.maxZoom.toDouble(),
             panBuffer: 1,

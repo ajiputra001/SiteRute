@@ -20,7 +20,7 @@ enum MapSource {
     label: 'Google',
     description:
         'Tile Google Maps jalan — tampilan paling mirip aplikasi Google Maps.',
-    urlTemplate: 'https://mt{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}',
+    urlTemplate: 'https://mt{s}.google.com/vt/lyrs=m&hl=id&gl=ID&x={x}&y={y}&z={z}',
     subdomains: <String>['0', '1', '2', '3'],
     attribution: '© Google',
     maxZoom: 20,
@@ -30,7 +30,7 @@ enum MapSource {
     id: 'google_sat',
     label: 'Satelit',
     description: 'Citra satelit Google, label jalan di atasnya.',
-    urlTemplate: 'https://mt{s}.google.com/vt/lyrs=s&x={x}&y={y}&z={z}',
+    urlTemplate: 'https://mt{s}.google.com/vt/lyrs=y&hl=id&gl=ID&x={x}&y={y}&z={z}',
     subdomains: <String>['0', '1', '2', '3'],
     attribution: '© Google',
     maxZoom: 20,
@@ -82,10 +82,14 @@ enum MapSource {
         orElse: () => MapSource.googleRoad,
       );
 
-  /// When a third-party tile host drops a request, fill the gap with OSM instead of
-  /// leaving a hole in the map.
-  String? get fallbackUrl =>
-      this == MapSource.osm ? null : 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+  /// When a tile host drops a request, fill the gap with another provider
+  /// instead of leaving a hole in the map. Every source now has a fallback,
+  /// including OSM (Esri Street), so a single bad host cannot blank the map.
+  String? get fallbackUrl => switch (this) {
+        MapSource.osm =>
+          'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+        _ => 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+      };
 
   /// Light/dark label colours that stay readable over each basemap.
   Color labelColor(BuildContext context) =>

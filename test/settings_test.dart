@@ -23,6 +23,15 @@ void main() {
       expect(MapSource.fromId('google_road'), MapSource.googleRoad);
       expect(MapSource.fromId('osm'), MapSource.osm);
     });
+
+    test('every source has a fallback even when its own host is down', () {
+      for (final source in MapSource.values) {
+        expect(source.fallbackUrl, isNotNull);
+        expect(source.fallbackUrl, contains('{z}'));
+        expect(source.fallbackUrl, isNot(equals(source.urlTemplate)));
+      }
+      expect(MapSource.osm.fallbackUrl, contains('arcgisonline.com'));
+    });
   });
 
   group('MockRequest', () {

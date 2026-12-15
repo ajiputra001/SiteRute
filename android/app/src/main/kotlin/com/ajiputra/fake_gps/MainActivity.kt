@@ -45,6 +45,9 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "status" -> result.success(statusMap())
+                    // App-private cache dir for the tile disk cache. Keeping it here
+                    // avoids pulling in another Flutter plugin just for a path.
+                    "cacheDir" -> result.success(cacheDir.absolutePath)
                     "refreshGates" -> {
                         refreshGates()
                         result.success(true)
