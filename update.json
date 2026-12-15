@@ -1,11 +1,11 @@
 {
-  "versionCode": 19,
-  "versionName": "1.3.6",
+  "versionCode": 20,
+  "versionName": "1.3.7",
   "apkUrl": "https://github.com/ajiputra001/SiteRute/releases/latest/download/SiteRoute.apk",
-  "sha256": "e5421b7ecf2972b8f8ced0e8c47fa2056a3ff9e19d6fe4ef336cabb8486a6e7d",
-  "notes": "Update lebih responsif: cek pembaruan tiap 2 menit, tombol Cek pembaruan di header, dan pesan Play Protect lebih jelas. Termasuk perbaikan peta cepat.",
+  "sha256": "e7f6921af54089d946ac4c6eb2128de6def1f59dcb10c0bb2762ab8daabfebfa",
+  "notes": "Pembaruan kini langsung terdeteksi (manifest segar via GitHub API), cek otomatis tiap 2 menit + tombol Cek pembaruan, dan pesan Play Protect lebih jelas. Termasuk perbaikan peta cepat.",
   "force": true,
-  "minVersionCode": 19,
+  "minVersionCode": 20,
   "promo": {
     "id": "petrip-v2",
     "enabled": true,
