@@ -131,10 +131,11 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     // must never delay the map. `_updateInfo` stays null until the reply arrives, which
     // the build method reads as "no update to show".
     _checkUpdate();
-    // Re-probe every 15 minutes while the app is open. The manifest itself is cached
-    // natively for 10 minutes, so this is at most a tiny JSON fetch per quarter hour.
+    // Re-probe every 2 minutes while the app is open. The manifest is a tiny JSON
+    // file; polling faster means a driver who leaves this screen open does not wait a
+    // quarter hour (and miss a forced release that was published mid-shift).
     _updateTimer =
-        Timer.periodic(const Duration(minutes: 15), (_) => _checkUpdate());
+        Timer.periodic(const Duration(minutes: 2), (_) => _checkUpdate());
   }
 
   /// The operator just came back from Developer options, the battery screen, or the
@@ -157,8 +158,11 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
   ///              periodic poll does not nag the operator every 15 minutes.
   ///  * none    — hide, unless a forced notice is currently on screen from an older
   ///              verdict that has since been withdrawn.
-  Future<void> _checkUpdate({bool allowRetry = true}) async {
-    if (!updatesSupported) return;
+  Future<void> _checkUpdate({bool allowRetry = true, bool manual = false}) async {
+    if (!updatesSupported) {
+      if (manual) _toast('Pembaruan hanya tersedia di Android.');
+      return;
+    }
     final info = await UpdateBridge.check();
     if (!mounted) return;
 
@@ -180,7 +184,11 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     if (!info.reachable) {
       if (allowRetry) {
         await Future<void>.delayed(const Duration(seconds: 4));
-        if (mounted) await _checkUpdate(allowRetry: false);
+        if (mounted) {
+          await _checkUpdate(allowRetry: false, manual: manual);
+        }
+      } else if (manual) {
+        _toast('Gagal memeriksa pembaruan — periksa koneksi internet.');
       }
       return;
     }
@@ -199,11 +207,23 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
         info.blocked != (_updateInfo?.blocked ?? false) ||
         latest != (_updateInfo?.latestCode ?? 0);
 
-    if (!changed) return;
+    if (!changed) {
+      if (manual) {
+        _toast(shouldShow
+            ? 'Pembaruan v${info.latestName ?? ''} sudah ditampilkan.'
+            : 'Sudah versi terbaru (${info.installedName}).');
+      }
+      return;
+    }
     setState(() {
       _updateInfo = info;
       _updateVisible = shouldShow;
     });
+    if (manual) {
+      _toast(shouldShow
+          ? 'Pembaruan tersedia: v${info.latestName ?? ''}.'
+          : 'Sudah versi terbaru (${info.installedName}).');
+    }
   }
 
   @override
@@ -1362,6 +1382,11 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
           tooltip: 'Lokasi tersimpan',
           onPressed: _openSpotsSheet,
           badge: _spots.isEmpty ? null : _spots.length,
+        ),
+        _iconButton(
+          icon: Icons.system_update_alt_rounded,
+          tooltip: 'Cek pembaruan',
+          onPressed: () => _checkUpdate(manual: true),
         ),
       ],
     );

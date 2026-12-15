@@ -311,3 +311,12 @@ Uji manual:
   fallback ke OSM. Google Satellite memakai `lyrs=y` (satelit + label jalan).
 - **User-Agent diperbaiki** ke `com.ajiputra.telemetrykit` (sebelumnya masih
   `com.ajiputra.fake_gps`).
+
+### v1.3.6 — update lebih responsif
+
+- **Polling manifest tiap 2 menit** (sebelumnya 15 menit) selama app terbuka,
+  supaya rilis baru yang dipublish di tengah shift cepat terdeteksi.
+- **Tombol "Cek pembaruan"** di header (ikon panah update) untuk memeriksa manifest
+  secara manual kapan saja; ada toast "Sudah versi terbaru" atau "Pembaruan tersedia".
+- **Pesan Play Protect lebih jelas**: `INSTALL_FAILED_VERIFICATION_FAILURE`
+  diterjemahkan menjadi ajakan menekan "Coba lagi" alih-alih kode mentah.

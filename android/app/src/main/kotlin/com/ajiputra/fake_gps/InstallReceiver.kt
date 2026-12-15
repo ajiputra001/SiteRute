@@ -59,10 +59,14 @@ class InstallReceiver : BroadcastReceiver() {
                 // The platform's own message is often the only thing that distinguishes
                 // "user cancelled" from "signature mismatch", so it is preferred when
                 // present and only then replaced by our fallback text.
-                UpdateChecker.lastInstallMessage =
-                    intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
-                        ?.takeIf { it.isNotBlank() }
-                        ?: describe(status)
+                val raw = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+                    ?.takeIf { it.isNotBlank() }
+                UpdateChecker.lastInstallMessage = when {
+                    raw == null -> describe(status)
+                    raw.contains("VERIFICATION", ignoreCase = true) ->
+                        "Verifikasi Google Play Protect gagal. Tekan \"Coba lagi\" untuk mengulang pemasangan."
+                    else -> raw
+                }
             }
         }
     }
