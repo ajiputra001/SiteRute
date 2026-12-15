@@ -1,11 +1,11 @@
 {
-  "versionCode": 17,
-  "versionName": "1.3.4",
+  "versionCode": 18,
+  "versionName": "1.3.5",
   "apkUrl": "https://github.com/ajiputra001/SiteRute/releases/latest/download/SiteRoute.apk",
-  "sha256": "bb033a5c2f0d3ea309eed9490a2e13b6c9b5e4a3d55042e6deb0649408140294",
-  "notes": "Titik mock tidak lagi bergerak sendiri. Play Services fused ikut dikunci, jadi posisi tidak bolak-balik ke GPS asli.",
+  "sha256": "045c2c263a2d1c79504b08cc5ced12a181caac50934a49552f19b4538d7dbd9b",
+  "notes": "Peta lebih cepat tampil: timeout jelas, fallback otomatis ke mirror, cache tile memori + disk, dan retry otomatis.",
   "force": true,
-  "minVersionCode": 17,
+  "minVersionCode": 18,
   "promo": {
     "id": "petrip-v2",
     "enabled": true,
