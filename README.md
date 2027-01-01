@@ -54,8 +54,11 @@ Tanpa `key.properties`, build jatuh ke debug key dan tidak bisa menimpa rilis.
 ## 3. Yang bisa dilakukan
 
 - Tap peta, cari nama tempat (Nominatim), atau isi lat/lng lewat dialog koordinat.
-- Simpan titik favorit; tombol bookmark di header membuka sheet berisi semua titik —
-  tap untuk lompat, ikon pensil untuk rename, ikon hapus untuk membuang.
+- Simpan titik favorit ke salah satu dari 3 bagian: **Pickup Area**, **Return Area**,
+  dan **Delivery Area**. Tombol bookmark di header membuka menu berisi 3 kartu kategori;
+  tap salah satunya untuk membuka halaman khusus kategori itu — di sana titik bisa
+  ditambah, dipilih untuk lompat ke peta, diubah nama/kategorinya, atau dihapus. Titik
+  lama tanpa kategori otomatis masuk ke Pickup Area.
 - Mulai / Stop mocking dari satu tombol.
 - Ganti basemap saat berjalan: Google, Google Satelit, Esri, Esri Satelit, OSM.
 - Semua setelan (basemap, titik terakhir, kamera) tersimpan antar-restart.
@@ -256,7 +259,7 @@ Nomor, teks, tombol, dan pesan otomatis bisa diubah dari `update.json` tanpa bui
 
 ```bash
 flutter analyze   # 0 error (info deprecation Flutter 3.50 diabaikan)
-flutter test      # 25 test
+flutter test      # 31 test
 ```
 
 Uji manual:
@@ -320,6 +323,15 @@ Uji manual:
   secara manual kapan saja; ada toast "Sudah versi terbaru" atau "Pembaruan tersedia".
 - **Pesan Play Protect lebih jelas**: `INSTALL_FAILED_VERIFICATION_FAILURE`
   diterjemahkan menjadi ajakan menekan "Coba lagi" alih-alih kode mentah.
+
+### v1.3.8 — lokasi tersimpan per area
+
+- **Tiga kategori titik:** Pickup Area, Return Area, Delivery Area. Setiap titik
+  menyimpan kategorinya; data lama tanpa kategori otomatis masuk Pickup Area.
+- **Menu 3 kartu** di tombol bookmark, bukan satu daftar panjang yang tercampur.
+- **Halaman khusus per area:** daftar titik kategori itu saja, tombol Simpan titik
+  ini, ubah nama/pindah kategori, hapus, dan tap untuk lompat ke peta.
+- Perubahan dari halaman langsung tersinkron ke peta dan tersimpan permanen.
 
 ### v1.3.7 — manifest benar-benar segar
 

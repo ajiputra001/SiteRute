@@ -21,6 +21,7 @@ import '../widgets/map_source_sheet.dart';
 import '../widgets/promo_sheet.dart';
 import '../widgets/splash_overlay.dart';
 import '../widgets/update_gate.dart';
+import 'spots_page.dart';
 
 /// One screen, one job: pick a coordinate, hold it.
 class MapScreen extends StatefulWidget {
@@ -715,72 +716,6 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
   }
 
   void _onMapTap(TapPosition _, LatLng point) => _setTarget(point);
-
-  Future<void> _saveSpot() async {
-    final name = await showDialog<String>(
-      context: context,
-      builder: (_) => _PromptDialog(
-        title: 'Simpan titik',
-        label: 'Nama',
-        initialValue: 'Titik ${_spots.length + 1}',
-      ),
-    );
-    if (name == null || name.trim().isEmpty || !mounted) return;
-
-    final spot = Spot.at(_target, name.trim());
-    setState(() {
-      _spots = [spot, ..._spots];
-    });
-    try {
-      await SpotStore.save(_spots);
-      _toast('Titik "${spot.name}" disimpan.');
-    } catch (e) {
-      _toast('Gagal menyimpan titik: $e');
-    }
-  }
-
-  Future<void> _renameSpot(Spot spot) async {
-    final name = await showDialog<String>(
-      context: context,
-      builder: (_) => _PromptDialog(
-        title: 'Ganti nama',
-        label: 'Nama',
-        initialValue: spot.name,
-      ),
-    );
-    if (name == null || name.trim().isEmpty || !mounted) return;
-
-    final updated = spot.copyWith(name: name.trim());
-    setState(() => _spots = _spots.map((s) => s.id == spot.id ? updated : s).toList());
-    try {
-      await SpotStore.save(_spots);
-    } catch (e) {
-      _toast('Gagal menyimpan: $e');
-    }
-  }
-
-  Future<void> _deleteSpot(Spot spot) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text('Hapus "${spot.name}"?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Batal')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Hapus')),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
-
-    setState(() {
-      _spots = _spots.where((s) => s.id != spot.id).toList(growable: true);
-    });
-    try {
-      await SpotStore.save(_spots);
-    } catch (e) {
-      _toast('Gagal menghapus titik: $e');
-    }
-  }
 
   Future<void> _showGateDialog() async {
     final open = await showDialog<bool>(
@@ -1478,38 +1413,33 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     );
   }
 
-  /// Bottom sheet listing every saved point.
+  /// Category menu for saved points, then the dedicated page for the chosen group.
   ///
-  /// This replaced the card that used to sit inside the main bottom sheet. The list is
-  /// opened on demand from the bookmarks button beside the layer button, so the map card
-  /// stays compact and the points get the full screen height when they are needed.
+  /// The sheet stays a short 3-card menu so Pickup / Return / Delivery never run
+  /// together into one long list; each group gets its own full-screen page.
   Future<void> _openSpotsSheet() async {
-    await showModalBottomSheet<void>(
+    final category = await showModalBottomSheet<SpotCategory>(
       context: context,
       showDragHandle: true,
-      isScrollControlled: true,
       backgroundColor: Theme.of(context).colorScheme.surface,
-      builder: (sheetContext) => _SpotsSheet(
+      builder: (sheetContext) => SpotsMenuSheet(
         spots: _spots,
-        target: _target,
-        onPick: (spot) {
-          Navigator.pop(sheetContext);
-          _setTarget(spot.point);
-        },
-        onRename: (spot) async {
-          await _renameSpot(spot);
-          if (sheetContext.mounted) Navigator.pop(sheetContext);
-          if (mounted) await _openSpotsSheet();
-        },
-        onDelete: (spot) async {
-          await _deleteSpot(spot);
-          if (sheetContext.mounted) Navigator.pop(sheetContext);
-          if (mounted) await _openSpotsSheet();
-        },
-        onSaveCurrent: () async {
-          Navigator.pop(sheetContext);
-          await _saveSpot();
-        },
+        onOpen: (category) => Navigator.pop(sheetContext, category),
+      ),
+    );
+    if (category == null || !mounted) return;
+
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => SpotsCategoryPage(
+          category: category,
+          spots: _spots,
+          target: _target,
+          onSpotsChanged: (spots) {
+            if (mounted) setState(() => _spots = spots);
+          },
+          onPick: (spot) => _setTarget(spot.point),
+        ),
       ),
     );
   }
@@ -1654,59 +1584,6 @@ class _StatusPill extends StatelessWidget {
     );
   }
 }
-
-/// Text prompt that owns its controller for the lifetime of the route.
-///
-/// Disposing a controller right after `Navigator.pop` throws
-/// `'_dependents.isEmpty': is not true` because the field is still mounted while
-/// the dialog animates out — hence the dedicated stateful widget.
-class _PromptDialog extends StatefulWidget {
-  const _PromptDialog({
-    required this.title,
-    required this.label,
-    required this.initialValue,
-  });
-
-  final String title;
-  final String label;
-  final String initialValue;
-
-  @override
-  State<_PromptDialog> createState() => _PromptDialogState();
-}
-
-class _PromptDialogState extends State<_PromptDialog> {
-  late final TextEditingController _controller =
-      TextEditingController(text: widget.initialValue);
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: Text(widget.title),
-      content: TextField(
-        controller: _controller,
-        autofocus: true,
-        textCapitalization: TextCapitalization.words,
-        decoration: InputDecoration(labelText: widget.label),
-        onSubmitted: (value) => Navigator.pop(context, value),
-      ),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Batal')),
-        FilledButton(
-          onPressed: () => Navigator.pop(context, _controller.text),
-          child: const Text('Simpan'),
-        ),
-      ],
-    );
-  }
-}
-
 class _CoordinateDialog extends StatefulWidget {
   const _CoordinateDialog({required this.initial});
 
@@ -1808,185 +1685,6 @@ class _Pin extends StatelessWidget {
         ),
         Container(width: 2, height: 6, color: color),
       ],
-    );
-  }
-}
-
-/// The saved-points list, shown as a modal sheet.
-///
-/// Stateful only so that a rename or delete inside the sheet redraws the remaining
-/// rows before the parent reopens it — the parent owns the source of truth and passes
-/// a fresh list each time, but the sheet must not render stale data in the frame
-/// between the pop and the reopen.
-class _SpotsSheet extends StatelessWidget {
-  const _SpotsSheet({
-    required this.spots,
-    required this.target,
-    required this.onPick,
-    required this.onRename,
-    required this.onDelete,
-    required this.onSaveCurrent,
-  });
-
-  final List<Spot> spots;
-  final LatLng target;
-  final void Function(Spot) onPick;
-  final void Function(Spot) onRename;
-  final void Function(Spot) onDelete;
-  final VoidCallback onSaveCurrent;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final maxHeight = MediaQuery.of(context).size.height * 0.72;
-
-    return SafeArea(
-      top: false,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: maxHeight),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 12, 12),
-              child: Row(
-                children: [
-                  Icon(Icons.bookmarks_outlined,
-                      size: 20, color: theme.colorScheme.primary),
-                  const SizedBox(width: 10),
-                  Text(
-                    'Lokasi tersimpan',
-                    style: theme.textTheme.titleSmall
-                        ?.copyWith(fontWeight: FontWeight.w600),
-                  ),
-                  const SizedBox(width: 8),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.primary.withOpacity(0.15),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(
-                      '${spots.length}',
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: theme.colorScheme.primary,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                  const Spacer(),
-                  TextButton.icon(
-                    onPressed: onSaveCurrent,
-                    icon: const Icon(Icons.add_location_alt_outlined, size: 17),
-                    label: const Text('Simpan titik ini'),
-                    style: TextButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const Divider(height: 1),
-            if (spots.isEmpty)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 28, 20, 34),
-                child: Column(
-                  children: [
-                    Icon(Icons.place_outlined,
-                        size: 34,
-                        color: theme.colorScheme.onSurfaceVariant
-                            .withOpacity(0.5)),
-                    const SizedBox(height: 10),
-                    Text(
-                      'Belum ada titik tersimpan',
-                      style: theme.textTheme.bodyMedium,
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'Pilih lokasi di peta, lalu tekan "Simpan titik ini".',
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-              )
-            else
-              Flexible(
-                child: ListView.separated(
-                  shrinkWrap: true,
-                  padding: const EdgeInsets.symmetric(vertical: 4),
-                  itemCount: spots.length,
-                  separatorBuilder: (_, __) => Divider(
-                    height: 1,
-                    indent: 20,
-                    endIndent: 20,
-                    color: theme.colorScheme.outlineVariant.withOpacity(0.4),
-                  ),
-                  itemBuilder: (context, index) {
-                    final spot = spots[index];
-                    final active = (target.latitude - spot.lat).abs() < 1e-9 &&
-                        (target.longitude - spot.lng).abs() < 1e-9;
-                    return ListTile(
-                      contentPadding:
-                          const EdgeInsets.only(left: 20, right: 6),
-                      leading: Icon(
-                        active
-                            ? Icons.radio_button_checked
-                            : Icons.place_outlined,
-                        size: 20,
-                        color: active
-                            ? theme.colorScheme.primary
-                            : theme.colorScheme.onSurfaceVariant,
-                      ),
-                      title: Text(
-                        spot.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          fontWeight:
-                              active ? FontWeight.w600 : FontWeight.w400,
-                        ),
-                      ),
-                      subtitle: Text(
-                        '${fmtCoord(spot.lat)}, ${fmtCoord(spot.lng)}',
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          fontFamily: 'monospace',
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton(
-                            tooltip: 'Ganti nama',
-                            iconSize: 18,
-                            visualDensity: VisualDensity.compact,
-                            onPressed: () => onRename(spot),
-                            icon: const Icon(Icons.edit_outlined),
-                          ),
-                          IconButton(
-                            tooltip: 'Hapus',
-                            iconSize: 18,
-                            visualDensity: VisualDensity.compact,
-                            color: theme.colorScheme.error,
-                            onPressed: () => onDelete(spot),
-                            icon: const Icon(Icons.delete_outline),
-                          ),
-                        ],
-                      ),
-                      onTap: () => onPick(spot),
-                    );
-                  },
-                ),
-              ),
-          ],
-        ),
-      ),
     );
   }
 }
